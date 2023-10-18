@@ -1,12 +1,15 @@
-#!/usr/bin/env python
-# encoding=utf8
+#!/usr/bin/env python3
 """
 Seth Brown
 30 Mar 2013
+
+Updated:
+    Jonathan Buys
+    18 Oct 2023
 """
 import sys
 import argparse
-from src import ForMd
+from src.formd import ForMd
 
 def main():
     description = 'formd: A (for)matting (M)ark(d)own tool.'
