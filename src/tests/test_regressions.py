@@ -1,8 +1,7 @@
 """
 Regression tests for Formd's Markdown conversions (stdlib unittest).
 
-Expected failures document valid Markdown not yet handled correctly. Remove the
-@expectedFailure marker from each test when its underlying bug is fixed.
+Covers supported conversions and previously reported Markdown edge cases.
 """
 
 from pathlib import Path
@@ -123,9 +122,9 @@ class TestSupportedMarkdown(unittest.TestCase):
                 self.assertEqual(result.stdout, expected)
 
 
-class TestKnownMarkdownLimitations(unittest.TestCase):
+class TestMarkdownEdgeCases(unittest.TestCase):
 
-    """Expected failures: valid Markdown that current Formd mishandles."""
+    """Valid Markdown that previously exposed conversion bugs."""
 
     def test_inline_code_span_is_not_rewritten(self):
         source = "Write `[Example](https://example.com)` literally."
@@ -135,7 +134,6 @@ class TestKnownMarkdownLimitations(unittest.TestCase):
         source = "```md\n[Example](https://example.com)\n```"
         self.assertEqual(convert(source, "flip"), source)
 
-    @unittest.expectedFailure
     def test_indented_code_block_is_not_rewritten(self):
         source = "    [Example](https://example.com)"
         self.assertEqual(convert(source, "flip"), source)
@@ -150,37 +148,39 @@ class TestKnownMarkdownLimitations(unittest.TestCase):
                     "\n\n\n[1]: https://right.example")
         self.assertEqual(convert(source, "ref_md"), expected)
 
-    @unittest.expectedFailure
     def test_reference_definition_at_start_of_file(self):
-        source = "[site]: https://example.com\n\n[Site][site]"
-        self.assertEqual(convert(source, "inline_md"), "[Site](https://example.com)")
+        for separator in ('\n', '\n\n', '\r\n\r\n'):
+            source = "[site]: https://example.com" + separator + "[Site][site]"
+            with self.subTest(separator=separator):
+                self.assertEqual(convert(source, "inline_md"), "[Site](https://example.com)")
 
-    @unittest.expectedFailure
     def test_undefined_reference_is_left_unchanged(self):
         source = "See [Missing][not-defined]."
-        self.assertEqual(convert(source, "flip"), source)
+        for method in ('flip', 'inline_md', 'ref_md'):
+            with self.subTest(method=method):
+                self.assertEqual(convert(source, method), source)
 
-    @unittest.expectedFailure
+    def test_undefined_reference_survives_conversion_of_real_link(self):
+        source = '[Missing][unknown] and [Real][site]\n\n[site]: https://example.com'
+        expected = '[Missing][unknown] and [Real](https://example.com)'
+        self.assertEqual(convert(source, 'inline_md'), expected)
+
     def test_reference_label_matching_is_case_insensitive(self):
         source = "[Site][DOC]\n\n[doc]: https://example.com"
         self.assertEqual(convert(source, "inline_md"), "[Site](https://example.com)")
 
-    @unittest.expectedFailure
     def test_colon_is_valid_in_link_text(self):
         source = "[Note: important](https://example.com)"
         self.assertIn("[Note: important][1]", convert(source, "ref_md"))
 
-    @unittest.expectedFailure
     def test_caret_is_valid_in_link_text(self):
         source = "[Use ^ for exponentiation](https://example.com)"
         self.assertIn("[Use ^ for exponentiation][1]", convert(source, "ref_md"))
 
-    @unittest.expectedFailure
     def test_nested_brackets_in_link_text(self):
         source = "[A [nested] label](https://example.com)"
         self.assertIn("[A [nested] label][1]", convert(source, "ref_md"))
 
-    @unittest.expectedFailure
     def test_shortcut_reference_link_is_converted(self):
         source = "See [Python] for details.\n\n[Python]: https://python.org"
         self.assertEqual(convert(source, "inline_md"), "See [Python](https://python.org) for details.")
@@ -197,7 +197,6 @@ class TestKnownMarkdownLimitations(unittest.TestCase):
         source = "```md\n[name]: https://example.com\n```"
         self.assertEqual(convert(source, "inline_md"), source)
 
-    @unittest.expectedFailure
     def test_url_with_two_nested_pairs_of_parentheses(self):
         source = "[Article](https://example.com/a_(b_(c)))"
         expected = "[Article][1]\n\n\n[1]: https://example.com/a_(b_(c))"
@@ -205,7 +204,6 @@ class TestKnownMarkdownLimitations(unittest.TestCase):
         # sometimes round-trip back to identical text by accident.
         self.assertEqual(convert(source, "ref_md"), expected)
 
-    @unittest.expectedFailure
     def test_closing_parenthesis_after_link_is_preserved(self):
         source = "Read [Site](https://example.com)) for details."
         expected = "Read [Site][1]) for details.\n\n\n[1]: https://example.com"

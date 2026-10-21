@@ -1,7 +1,6 @@
 """Protect fenced code blocks when converting Markdown links.
 
-These tests exercise top-level CommonMark-style backtick and tilde fences.
-Container-nested fences (e.g. blockquotes) are not parsed yet.
+These tests exercise backtick and tilde fences, including blockquotes.
 """
 
 from pathlib import Path
@@ -140,20 +139,29 @@ class TestFencedCode(unittest.TestCase):
         self.assertIn('[Real][1]', result)
         self.assertNotIn('[2]:', result)
 
-    @unittest.expectedFailure
     def test_unclosed_fence_after_real_link_needs_references_before_fence(self):
         # Appending [1]: at the end of an unclosed fence makes it code, not a
         # reference definition. The text conversion must avoid that placement.
         source = '[Real](https://real.example)\n\n```md\n[Hidden](https://hidden.example)'
         result = convert(source, 'ref_md')
         self.assertLess(result.index('[1]: https://real.example'), result.index('```md'))
+        self.assertEqual(convert(result, 'inline_md'), source)
 
-    @unittest.expectedFailure
     def test_fence_inside_blockquote_is_protected(self):
-        # CommonMark blockquote containers need separate handling.
         source = ('> ~~~md\n> [Fenced](https://hidden.example)\n> ~~~\n\n'
                   '[Real](https://real.example)')
         self.assertIn('> [Fenced](https://hidden.example)', convert(source, 'ref_md'))
+
+    def test_quoted_fence_delimiter_cannot_close_top_level_fence(self):
+        source = '```md\n> ```\n[Hidden](https://hidden.example)\n```'
+        self.assertEqual(convert(source, 'flip'), source)
+
+    def test_unclosed_quoted_fence_ends_with_blockquote(self):
+        source = '> ~~~md\n> [Hidden](https://hidden.example)\n\n[Real](https://real.example)'
+        reference = convert(source, 'ref_md')
+        self.assertIn('> [Hidden](https://hidden.example)', reference)
+        self.assertIn('[Real][1]', reference)
+        self.assertEqual(convert(reference, 'inline_md'), source)
 
 
 if __name__ == '__main__':

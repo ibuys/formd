@@ -14,6 +14,26 @@ __version__ = '1.0.0'
 __all__ = ['ForMd']
 
 
+class _LinkMatch:
+    """The two link components, with offsets for safe replacements."""
+
+    def __init__(self, text, start, label_end, suffix_start, end):
+        self.text = text
+        self.spans = ((start, end), (start, label_end), (suffix_start, end))
+
+    def start(self, group=0):
+        return self.spans[group][0]
+
+    def end(self, group=0):
+        return self.spans[group][1]
+
+    def group(self, group=0):
+        return self.text[self.start(group):self.end(group)]
+
+    def groups(self):
+        return self.group(1), self.group(2)
+
+
 class ForMd:
 
     """Format Markdown text"""
@@ -21,38 +41,103 @@ class ForMd:
     def __init__(self, text):
         super().__init__()
         self.text = text
-        self.match_links = re.compile(r"""(\[(?:\\.|[^^\[\]:])*?\])\s?? # text
-                                      (\[(?:\\.|[^\[\]:])*?\]|  # ref
-                                      \(.*?\r?\n?.*?\)\)?)      # url
-                                      """, re.VERBOSE)
-        self.match_refs = re.compile(r'(?<=\n)\s?.*\[[^^\r?\n]*?\]:\s?.*')
+        self.match_links = self._link_matches
+        self.match_refs = re.compile(
+            r'^[ \t]{0,3}\[(?:\\.|[^\[\]\r\n])+\]:[^\r\n]*'
+            r'(?:\r?\n(?:[ \t]*\r?\n)*)?', re.MULTILINE)
         self.data = []
 
+    @classmethod
+    def _closing_delimiter(cls, text, start, opening, closing):
+        """Balance delimiters, ignoring escapes and quoted destinations/titles."""
+        depth = 1
+        quote = None
+        for index in range(start + 1, len(text)):
+            char = text[index]
+            if cls._is_escaped(text, index):
+                continue
+            if opening == '(':
+                if quote:
+                    if char == quote:
+                        quote = None
+                    continue
+                if char == '<' or (char in '\"\'' and text[index - 1].isspace()):
+                    quote = '>' if char == '<' else char
+                    continue
+                if char == '[' or (char == '\n' and re.match(
+                        r'[ \t]*\r?\n', text[index + 1:])):
+                    return None
+            if char == opening:
+                depth += 1
+            elif char == closing:
+                depth -= 1
+                if depth == 0:
+                    return index
+        return None
+
+    @classmethod
+    def _link_matches(cls, text):
+        """Scan balanced labels and destinations, including shortcut references."""
+        cursor = 0
+        while (start := text.find('[', cursor)) != -1:
+            cursor = start + 1
+            if cls._is_escaped(text, start):
+                continue
+            end = cls._closing_delimiter(text, start, '[', ']')
+            if end is None:
+                continue
+            label_end = end + 1
+            cursor = label_end
+            if text[label_end:label_end + 1] == ':':
+                continue  # A definition is not a shortcut link.
+            suffix = label_end
+            if text[suffix:suffix + 1].isspace():
+                suffix += 1
+            opening = text[suffix:suffix + 1]
+            if opening in ('[', '('):
+                end = cls._closing_delimiter(
+                    text, suffix, opening, ']' if opening == '[' else ')')
+                if end is None:
+                    continue
+                cursor = end + 1
+                yield _LinkMatch(text, start, label_end, suffix, cursor)
+            else:
+                yield _LinkMatch(text, start, label_end, label_end, label_end)
+
     @staticmethod
-    def _fenced_spans(text):
+    def _fenced_spans(text, unclosed_only=False):
         """Find fenced code blocks, including their opening/closing lines.
 
-        Support CommonMark's top-level backtick and tilde fences (up to three
-        leading spaces). An unclosed fence protects everything through EOF.
+        Support backtick and tilde fences, including blockquote prefixes.
+        An unclosed fence protects everything through EOF.
         """
         spans = []
         opener = None
         offset = 0
         for line in text.splitlines(keepends=True):
             content = line.rstrip('\r\n')
+            prefix = re.match(r'^(?: {0,3}>[ \t]?)*', content).group()
+            quote_depth = prefix.count('>')
+            if opener is not None and quote_depth < opener[3]:
+                if not unclosed_only:
+                    spans.append((opener[2], offset))
+                opener = None
+            if opener is None or quote_depth == opener[3]:
+                content = content[len(prefix):]
             if opener is None:
                 match = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', content)
                 if match:
                     delimiter, info = match.groups()
                     # A backtick fence cannot have backticks in its info string.
                     if delimiter[0] != '`' or '`' not in info:
-                        opener = (delimiter[0], len(delimiter), offset)
+                        opener = (delimiter[0], len(delimiter), offset, quote_depth)
             else:
                 match = re.match(r'^ {0,3}(`{3,}|~{3,})[ \t]*$', content)
                 if match:
                     delimiter = match.group(1)
                     if delimiter[0] == opener[0] and len(delimiter) >= opener[1]:
-                        spans.append((opener[2], offset + len(line)))
+                        if not unclosed_only:
+                            spans.append((opener[2], offset + len(line)))
                         opener = None
             offset += len(line)
         if opener is not None:
@@ -100,6 +185,26 @@ class ForMd:
         inline code span cross a blank-line paragraph boundary.
         """
         fences = cls._fenced_spans(text)
+        # Indented code starts after a blank line (or at the document start).
+        offset = 0
+        previous_blank = True
+        indented = False
+        for line in text.splitlines(keepends=True):
+            if line.startswith(('    ', '\t')) and (previous_blank or indented):
+                fences.append((offset, offset + len(line)))
+                indented = True
+            elif line.strip():
+                indented = False
+            previous_blank = not line.strip()
+            offset += len(line)
+        # Merge overlapping code blocks before scanning intervening prose.
+        blocks = []
+        for start, end in sorted(fences):
+            if blocks and start <= blocks[-1][1]:
+                blocks[-1] = (blocks[-1][0], max(blocks[-1][1], end))
+            else:
+                blocks.append((start, end))
+        fences = blocks
         spans = list(fences)
         cursor = 0
         for start, end in [*fences, (len(text), len(text))]:
@@ -132,13 +237,16 @@ class ForMd:
             position -= 1
         return backslashes % 2 == 1
 
-    @classmethod
-    def _valid_link_match(cls, match, text):
-        """Reject links with escaped opening or closing syntax delimiters."""
+    def _valid_link_match(self, match, text):
+        """Reject escaped delimiters and unresolved reference links."""
         for position in (match.start(1), match.end(1) - 1,
                          match.start(2), match.end(2) - 1):
-            if cls._is_escaped(text, position):
+            if self._is_escaped(text, position):
                 return False
+        label, suffix = match.groups()
+        if not suffix.startswith('('):
+            reference = suffix if suffix not in ('', '[]') else label
+            return self._reference_key(reference) in self._refs()
         return True
 
     @staticmethod
@@ -162,7 +270,8 @@ class ForMd:
         """
         spans = cls._protected_spans(text)
         span_idx = 0
-        for match in pattern.finditer(text):
+        matches = pattern(text) if callable(pattern) else pattern.finditer(text)
+        for match in matches:
             if validator is not None and not validator(match, text):
                 continue
             while span_idx < len(spans) and spans[span_idx][1] <= match.start():
@@ -205,9 +314,15 @@ class ForMd:
         refs = (match.group(0) for match in
                 self._unprotected_matches(self.match_refs, self.text,
                                           validator=self._valid_reference_match))
-        refs = sorted([_.lstrip().replace('\n', '').replace('\r', '')
-                for _ in refs])
-        return OrderedDict(i.split(":", 1) for i in refs)
+        result = OrderedDict()
+        for definition in refs:
+            label, url = definition.lstrip().split(']:', 1)
+            result.setdefault(self._reference_key(label + ']'), url.strip())
+        return result
+
+    @staticmethod
+    def _reference_key(label):
+        return ' '.join(label[1:-1].split()).casefold()
 
     def _format(self):
         """Process text"""
@@ -217,17 +332,13 @@ class ForMd:
         for n, link in enumerate(links):
             text, ref = link
             ref_num = ''.join(("[",str(n+1),"]: "))
-            if ref in refs:
-                url = refs.get(ref).strip()
+            key = self._reference_key(ref if ref not in ('', '[]') else text)
+            if not ref.startswith('(') and key in refs:
+                url = refs[key]
                 formd_ref = f'{ref_num}{url}'
                 formd_text = f'{text}{ref_num}'
                 self.data.append([formd_text, formd_ref])
-            elif text in refs:
-                url = refs.get(text).strip()
-                formd_ref = f'{ref_num}{url}'
-                formd_text = f'{text}{ref_num}'
-                self.data.append([formd_text, formd_ref])
-            elif ref not in refs:
+            else:
                 # remove the leading/training parens
                 parse_ref = ref[1:-1]
                 formd_ref = f'{ref_num}{parse_ref}'
@@ -240,7 +351,7 @@ class ForMd:
         if not self.data:
             yield self.text
             return
-        text_link = iter([''.join((_[0].split("][", 1)[0],
+        text_link = iter([''.join((_[0].rsplit("][", 1)[0],
             "](", _[1].split(":", 1)[1].strip(), ")")) for _ in self.data])
         formd_text = self._sub_unprotected(
             self.match_links, self.text, lambda _: next(text_link),
@@ -264,6 +375,10 @@ class ForMd:
                                        lambda _: '',
                                        validator=self._valid_reference_match).rstrip()
         references = (i[1] for i in self.data)
+        unclosed = self._fenced_spans(formd_refs, unclosed_only=True)
+        if unclosed:
+            yield '\n'.join(references) + '\n\n' + formd_refs
+            return
         formd_md = '\n'.join((formd_refs,
                               '\n', '\n'.join(i for i in references)))
         yield formd_md
@@ -276,7 +391,7 @@ class ForMd:
                            None)
         if first_match is None:
             return self.text
-        if ')' in first_match.group(0):
+        if first_match.group(2).startswith('('):
             return self.ref_md()
         return self.inline_md()
 
