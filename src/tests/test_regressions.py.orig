@@ -127,7 +127,6 @@ class TestKnownMarkdownLimitations(unittest.TestCase):
 
     """Expected failures: valid Markdown that current Formd mishandles."""
 
-    @unittest.expectedFailure
     def test_inline_code_span_is_not_rewritten(self):
         source = "Write `[Example](https://example.com)` literally."
         self.assertEqual(convert(source, "flip"), source)

@@ -21,8 +21,8 @@ class ForMd:
     def __init__(self, text):
         super().__init__()
         self.text = text
-        self.match_links = re.compile(r"""(\[[^^\[\]:]*?\])\s?? # text
-                                      (\[[^\[\]:]*?\]|          # ref
+        self.match_links = re.compile(r"""(\[(?:\\.|[^^\[\]:])*?\])\s?? # text
+                                      (\[(?:\\.|[^\[\]:])*?\]|  # ref
                                       \(.*?\r?\n?.*?\)\)?)      # url
                                       """, re.VERBOSE)
         self.match_refs = re.compile(r'(?<=\n)\s?.*\[[^^\r?\n]*?\]:\s?.*')
@@ -118,8 +118,42 @@ class ForMd:
             cursor = end
         return sorted(spans)
 
+    @staticmethod
+    def _is_escaped(text, position):
+        """True if an odd number of backslashes precedes this character.
+
+        Odd backslash runs escape the following punctuation, whereas even
+        runs leave it active. Code spans are protected separately.
+        """
+        backslashes = 0
+        position -= 1
+        while position >= 0 and text[position] == "\\":
+            backslashes += 1
+            position -= 1
+        return backslashes % 2 == 1
+
     @classmethod
-    def _unprotected_matches(cls, pattern, text, allow_contained=False):
+    def _valid_link_match(cls, match, text):
+        """Reject links with escaped opening or closing syntax delimiters."""
+        for position in (match.start(1), match.end(1) - 1,
+                         match.start(2), match.end(2) - 1):
+            if cls._is_escaped(text, position):
+                return False
+        return True
+
+    @staticmethod
+    def _valid_reference_match(match, _text):
+        """Require an actual definition opener, not a backslash and label.
+
+        The historical reference matcher accepts arbitrary content before
+        '[label]:'; definitions preceded by a backslash are prose, not defs.
+        """
+        candidate = match.group().lstrip()
+        return candidate.startswith('[')
+
+    @classmethod
+    def _unprotected_matches(cls, pattern, text, allow_contained=False,
+                             validator=None):
         """Ignore matches crossing protected code; optionally allow code in labels.
 
         Link labels can legitimately contain inline code (e.g. [the `manual`]).
@@ -129,6 +163,8 @@ class ForMd:
         spans = cls._protected_spans(text)
         span_idx = 0
         for match in pattern.finditer(text):
+            if validator is not None and not validator(match, text):
+                continue
             while span_idx < len(spans) and spans[span_idx][1] <= match.start():
                 span_idx += 1
             index = span_idx
@@ -143,11 +179,13 @@ class ForMd:
                 yield match
 
     @classmethod
-    def _sub_unprotected(cls, pattern, text, replacement, allow_contained=False):
+    def _sub_unprotected(cls, pattern, text, replacement, allow_contained=False,
+                         validator=None):
         """Replace safe matches, preserving protected code verbatim."""
         pieces = []
         cursor = 0
-        for match in cls._unprotected_matches(pattern, text, allow_contained):
+        for match in cls._unprotected_matches(pattern, text, allow_contained,
+                                              validator):
             pieces.append(text[cursor:match.start()])
             pieces.append(replacement(match))
             cursor = match.end()
@@ -156,15 +194,17 @@ class ForMd:
 
     def _links(self):
         """Find Markdown links outside code spans and fences."""
-        for match in self._unprotected_matches(self.match_links, self.text,
-                                                allow_contained=True):
+        for match in self._unprotected_matches(
+                self.match_links, self.text, allow_contained=True,
+                validator=self._valid_link_match):
             text, ref = match.groups()
             yield text, ref.replace('\n', '').replace('\r', '')
 
     def _refs(self):
         """Find Markdown references outside code spans and fences."""
         refs = (match.group(0) for match in
-                self._unprotected_matches(self.match_refs, self.text))
+                self._unprotected_matches(self.match_refs, self.text,
+                                          validator=self._valid_reference_match))
         refs = sorted([_.lstrip().replace('\n', '').replace('\r', '')
                 for _ in refs])
         return OrderedDict(i.split(":", 1) for i in refs)
@@ -204,9 +244,10 @@ class ForMd:
             "](", _[1].split(":", 1)[1].strip(), ")")) for _ in self.data])
         formd_text = self._sub_unprotected(
             self.match_links, self.text, lambda _: next(text_link),
-            allow_contained=True)
+            allow_contained=True, validator=self._valid_link_match)
         formd_md = self._sub_unprotected(self.match_refs, formd_text,
-                                     lambda _: '').rstrip()
+                                     lambda _: '',
+                                     validator=self._valid_reference_match).rstrip()
         yield formd_md
 
     def ref_md(self):
@@ -218,9 +259,10 @@ class ForMd:
         ref_nums = iter([_[0].rstrip(" :") for _ in self.data])
         formd_text = self._sub_unprotected(
             self.match_links, self.text, lambda _: next(ref_nums),
-            allow_contained=True)
+            allow_contained=True, validator=self._valid_link_match)
         formd_refs = self._sub_unprotected(self.match_refs, formd_text,
-                                       lambda _: '').rstrip()
+                                       lambda _: '',
+                                       validator=self._valid_reference_match).rstrip()
         references = (i[1] for i in self.data)
         formd_md = '\n'.join((formd_refs,
                               '\n', '\n'.join(i for i in references)))
@@ -228,8 +270,9 @@ class ForMd:
 
     def flip(self):
         """Convert Markdown to the opposite style of the first text link"""
-        first_match = next(self._unprotected_matches(self.match_links, self.text,
-                                                allow_contained=True),
+        first_match = next(self._unprotected_matches(
+            self.match_links, self.text, allow_contained=True,
+            validator=self._valid_link_match),
                            None)
         if first_match is None:
             return self.text

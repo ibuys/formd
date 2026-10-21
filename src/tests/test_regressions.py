@@ -140,12 +140,10 @@ class TestKnownMarkdownLimitations(unittest.TestCase):
         source = "    [Example](https://example.com)"
         self.assertEqual(convert(source, "flip"), source)
 
-    @unittest.expectedFailure
     def test_escaped_opening_bracket_is_not_a_link(self):
         source = r"Literal \[Example](https://example.com)"
         self.assertEqual(convert(source, "flip"), source)
 
-    @unittest.expectedFailure
     def test_escaped_link_does_not_consume_reference_number(self):
         source = r"Literal \[Not a link](https://wrong.example) and [Real](https://right.example)"
         expected = (r"Literal \[Not a link](https://wrong.example) and [Real][1]"
