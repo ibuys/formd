@@ -59,26 +59,95 @@ class ForMd:
             spans.append((opener[2], len(text)))
         return spans
 
-    @classmethod
-    def _unfenced_matches(cls, pattern, text):
-        """Yield regex matches that do not overlap fenced code blocks."""
-        spans = cls._fenced_spans(text)
-        fence_idx = 0
-        for match in pattern.finditer(text):
-            while fence_idx < len(spans) and spans[fence_idx][1] <= match.start():
-                fence_idx += 1
-            if (fence_idx < len(spans)
-                    and match.start() < spans[fence_idx][1]
-                    and match.end() > spans[fence_idx][0]):
-                continue
-            yield match
+    @staticmethod
+    def _code_spans_in_paragraph(text, offset):
+        """Find code spans using equal-length backtick delimiter runs.
+
+        An escaped run cannot open a code span, but backslashes inside a
+        code span are literal, so even a preceded run can close the span.
+        """
+        runs = list(re.finditer(r'`+', text))
+        next_by_length = {}
+        closers = [None] * len(runs)
+        for index in range(len(runs) - 1, -1, -1):
+            length = len(runs[index].group())
+            closers[index] = next_by_length.get(length)
+            next_by_length[length] = index
+
+        spans = []
+        index = 0
+        while index < len(runs):
+            opener = runs[index]
+            before = opener.start() - 1
+            escaped = 0
+            while before >= 0 and text[before] == '\\':
+                escaped += 1
+                before -= 1
+            closing = closers[index]
+            if escaped % 2 == 0 and closing is not None:
+                spans.append((offset + opener.start(),
+                              offset + runs[closing].end()))
+                index = closing + 1
+            else:
+                index += 1
+        return spans
 
     @classmethod
-    def _sub_unfenced(cls, pattern, text, replacement):
-        """Replace only unfenced matches, preserving all other text verbatim."""
+    def _protected_spans(cls, text):
+        """Find fenced blocks and inline code spans as document offsets.
+
+        Do not search for inline code inside fenced blocks, and never let an
+        inline code span cross a blank-line paragraph boundary.
+        """
+        fences = cls._fenced_spans(text)
+        spans = list(fences)
+        cursor = 0
+        for start, end in [*fences, (len(text), len(text))]:
+            if start > cursor:
+                segment = text[cursor:start]
+                paragraph_start = 0
+                blanks = re.finditer(r'(?:\r\n|(?<!\r)\n|\r(?!\n))[ \t]*'
+                                         r'(?:\r\n|(?<!\r)\n|\r(?!\n))', segment)
+                for blank in blanks:
+                    spans.extend(cls._code_spans_in_paragraph(
+                        segment[paragraph_start:blank.start()],
+                        cursor + paragraph_start))
+                    paragraph_start = blank.end()
+                spans.extend(cls._code_spans_in_paragraph(
+                    segment[paragraph_start:], cursor + paragraph_start))
+            cursor = end
+        return sorted(spans)
+
+    @classmethod
+    def _unprotected_matches(cls, pattern, text, allow_contained=False):
+        """Ignore matches crossing protected code; optionally allow code in labels.
+
+        Link labels can legitimately contain inline code (e.g. [the `manual`]).
+        A match entirely inside code, or one crossing a code boundary, is never
+        safe to replace; a match enclosing a complete code span can be valid.
+        """
+        spans = cls._protected_spans(text)
+        span_idx = 0
+        for match in pattern.finditer(text):
+            while span_idx < len(spans) and spans[span_idx][1] <= match.start():
+                span_idx += 1
+            index = span_idx
+            while index < len(spans) and spans[index][0] < match.end():
+                start, end = spans[index]
+                if end > match.start() and not (
+                        allow_contained and match.start() < start
+                        and end < match.end()):
+                    break
+                index += 1
+            else:
+                yield match
+
+    @classmethod
+    def _sub_unprotected(cls, pattern, text, replacement, allow_contained=False):
+        """Replace safe matches, preserving protected code verbatim."""
         pieces = []
         cursor = 0
-        for match in cls._unfenced_matches(pattern, text):
+        for match in cls._unprotected_matches(pattern, text, allow_contained):
             pieces.append(text[cursor:match.start()])
             pieces.append(replacement(match))
             cursor = match.end()
@@ -86,15 +155,16 @@ class ForMd:
         return ''.join(pieces)
 
     def _links(self):
-        """Find Markdown links outside fenced code."""
-        for match in self._unfenced_matches(self.match_links, self.text):
+        """Find Markdown links outside code spans and fences."""
+        for match in self._unprotected_matches(self.match_links, self.text,
+                                                allow_contained=True):
             text, ref = match.groups()
             yield text, ref.replace('\n', '').replace('\r', '')
 
     def _refs(self):
-        """Find Markdown references outside fenced code."""
+        """Find Markdown references outside code spans and fences."""
         refs = (match.group(0) for match in
-                self._unfenced_matches(self.match_refs, self.text))
+                self._unprotected_matches(self.match_refs, self.text))
         refs = sorted([_.lstrip().replace('\n', '').replace('\r', '')
                 for _ in refs])
         return OrderedDict(i.split(":", 1) for i in refs)
@@ -132,9 +202,10 @@ class ForMd:
             return
         text_link = iter([''.join((_[0].split("][", 1)[0],
             "](", _[1].split(":", 1)[1].strip(), ")")) for _ in self.data])
-        formd_text = self._sub_unfenced(
-            self.match_links, self.text, lambda _: next(text_link))
-        formd_md = self._sub_unfenced(self.match_refs, formd_text,
+        formd_text = self._sub_unprotected(
+            self.match_links, self.text, lambda _: next(text_link),
+            allow_contained=True)
+        formd_md = self._sub_unprotected(self.match_refs, formd_text,
                                      lambda _: '').rstrip()
         yield formd_md
 
@@ -145,9 +216,10 @@ class ForMd:
             yield self.text
             return
         ref_nums = iter([_[0].rstrip(" :") for _ in self.data])
-        formd_text = self._sub_unfenced(
-            self.match_links, self.text, lambda _: next(ref_nums))
-        formd_refs = self._sub_unfenced(self.match_refs, formd_text,
+        formd_text = self._sub_unprotected(
+            self.match_links, self.text, lambda _: next(ref_nums),
+            allow_contained=True)
+        formd_refs = self._sub_unprotected(self.match_refs, formd_text,
                                        lambda _: '').rstrip()
         references = (i[1] for i in self.data)
         formd_md = '\n'.join((formd_refs,
@@ -156,7 +228,8 @@ class ForMd:
 
     def flip(self):
         """Convert Markdown to the opposite style of the first text link"""
-        first_match = next(self._unfenced_matches(self.match_links, self.text),
+        first_match = next(self._unprotected_matches(self.match_links, self.text,
+                                                allow_contained=True),
                            None)
         if first_match is None:
             return self.text

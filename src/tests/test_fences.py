@@ -151,7 +151,7 @@ class TestFencedCode(unittest.TestCase):
     @unittest.expectedFailure
     def test_fence_inside_blockquote_is_protected(self):
         # CommonMark blockquote containers need separate handling.
-        source = ('> ```md\n> [Fenced](https://hidden.example)\n> ```\n\n'
+        source = ('> ~~~md\n> [Fenced](https://hidden.example)\n> ~~~\n\n'
                   '[Real](https://real.example)')
         self.assertIn('> [Fenced](https://hidden.example)', convert(source, 'ref_md'))
 

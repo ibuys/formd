@@ -132,7 +132,6 @@ class TestKnownMarkdownLimitations(unittest.TestCase):
         source = "Write `[Example](https://example.com)` literally."
         self.assertEqual(convert(source, "flip"), source)
 
-    @unittest.expectedFailure
     def test_fenced_code_block_is_not_rewritten(self):
         source = "```md\n[Example](https://example.com)\n```"
         self.assertEqual(convert(source, "flip"), source)
@@ -189,17 +188,14 @@ class TestKnownMarkdownLimitations(unittest.TestCase):
         source = "See [Python] for details.\n\n[Python]: https://python.org"
         self.assertEqual(convert(source, "inline_md"), "See [Python](https://python.org) for details.")
 
-    @unittest.expectedFailure
     def test_no_links_do_not_append_empty_reference_section(self):
         source = "# Notes\n\nNothing to convert."
         self.assertEqual(convert(source, "ref_md"), source)
 
-    @unittest.expectedFailure
     def test_leading_spaces_are_preserved_on_inline_conversion(self):
         source = "  [Site][ref]\n\n[ref]: https://example.com"
         self.assertEqual(convert(source, "inline_md"), "  [Site](https://example.com)")
 
-    @unittest.expectedFailure
     def test_reference_definitions_inside_fences_are_not_removed(self):
         source = "```md\n[name]: https://example.com\n```"
         self.assertEqual(convert(source, "inline_md"), source)
