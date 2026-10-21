@@ -1,11 +1,15 @@
 #!/usr/bin/env python
-# -*- encoding: utf-8 -*-
 """
 Author: Seth Brown
 Description: description
 """
 from src import formd
 from distutils.core import setup
+from path import Path
+
+with Path.open("README.md") as fd:
+    data = fd.read()
+
 
 setup(
     name='formd',
@@ -14,9 +18,9 @@ setup(
     author='Seth Brown',
     author_email='sethbrown@drbunsen.org',
     url='http://drbunsen.github.com/formd/',
-    packages=['', ],
-    scripts=['src/formd.py', ],
-    requires=['markdown (>=2.0)', ],
+    packages=[''],
+    scripts=['src/formd.py'],
+    requires=['markdown (>=2.0)'],
     license='MIT',
-    long_description=open('README.md').read(),
+    long_description=data,
 )

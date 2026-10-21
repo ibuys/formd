@@ -2,6 +2,9 @@
 """
 Seth Brown
 02-24-12
+
+Jonathan Buys
+Updated: 2026-10-21
 """
 from sys import stdin, stdout
 import argparse
@@ -21,26 +24,84 @@ class ForMd:
         self.match_links = re.compile(r"""(\[[^^\[\]:]*?\])\s?? # text
                                       (\[[^\[\]:]*?\]|          # ref
                                       \(.*?\r?\n?.*?\)\)?)      # url
-                                      """, re.MULTILINE | re.X)
+                                      """, re.VERBOSE)
         self.match_refs = re.compile(r'(?<=\n)\s?.*\[[^^\r?\n]*?\]:\s?.*')
         self.data = []
 
+    @staticmethod
+    def _fenced_spans(text):
+        """Find fenced code blocks, including their opening/closing lines.
+
+        Support CommonMark's top-level backtick and tilde fences (up to three
+        leading spaces). An unclosed fence protects everything through EOF.
+        """
+        spans = []
+        opener = None
+        offset = 0
+        for line in text.splitlines(keepends=True):
+            content = line.rstrip('\r\n')
+            if opener is None:
+                match = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', content)
+                if match:
+                    delimiter, info = match.groups()
+                    # A backtick fence cannot have backticks in its info string.
+                    if delimiter[0] != '`' or '`' not in info:
+                        opener = (delimiter[0], len(delimiter), offset)
+            else:
+                match = re.match(r'^ {0,3}(`{3,}|~{3,})[ \t]*$', content)
+                if match:
+                    delimiter = match.group(1)
+                    if delimiter[0] == opener[0] and len(delimiter) >= opener[1]:
+                        spans.append((opener[2], offset + len(line)))
+                        opener = None
+            offset += len(line)
+        if opener is not None:
+            spans.append((opener[2], len(text)))
+        return spans
+
+    @classmethod
+    def _unfenced_matches(cls, pattern, text):
+        """Yield regex matches that do not overlap fenced code blocks."""
+        spans = cls._fenced_spans(text)
+        fence_idx = 0
+        for match in pattern.finditer(text):
+            while fence_idx < len(spans) and spans[fence_idx][1] <= match.start():
+                fence_idx += 1
+            if (fence_idx < len(spans)
+                    and match.start() < spans[fence_idx][1]
+                    and match.end() > spans[fence_idx][0]):
+                continue
+            yield match
+
+    @classmethod
+    def _sub_unfenced(cls, pattern, text, replacement):
+        """Replace only unfenced matches, preserving all other text verbatim."""
+        pieces = []
+        cursor = 0
+        for match in cls._unfenced_matches(pattern, text):
+            pieces.append(text[cursor:match.start()])
+            pieces.append(replacement(match))
+            cursor = match.end()
+        pieces.append(text[cursor:])
+        return ''.join(pieces)
+
     def _links(self):
-        """Find Markdown links"""
-        links = re.findall(self.match_links, self.text)
-        for (text, ref)  in links:
-            ref = ref.replace('\n', '').replace('\r', '')
-            yield (text, ref)
+        """Find Markdown links outside fenced code."""
+        for match in self._unfenced_matches(self.match_links, self.text):
+            text, ref = match.groups()
+            yield text, ref.replace('\n', '').replace('\r', '')
 
     def _refs(self):
-        """Find Markdown references"""
-        refs = re.findall(self.match_refs, self.text)
+        """Find Markdown references outside fenced code."""
+        refs = (match.group(0) for match in
+                self._unfenced_matches(self.match_refs, self.text))
         refs = sorted([_.lstrip().replace('\n', '').replace('\r', '')
                 for _ in refs])
         return OrderedDict(i.split(":", 1) for i in refs)
 
     def _format(self):
         """Process text"""
+        self.data = []
         links = (i for i in self._links())
         refs = self._refs()
         for n, link in enumerate(links):
@@ -66,18 +127,28 @@ class ForMd:
     def inline_md(self):
         """Generate inline Markdown"""
         self._format()
+        if not self.data:
+            yield self.text
+            return
         text_link = iter([''.join((_[0].split("][", 1)[0],
             "](", _[1].split(":", 1)[1].strip(), ")")) for _ in self.data])
-        formd_text = self.match_links.sub(lambda _: next(text_link), self.text)
-        formd_md = self.match_refs.sub('', formd_text).strip()
+        formd_text = self._sub_unfenced(
+            self.match_links, self.text, lambda _: next(text_link))
+        formd_md = self._sub_unfenced(self.match_refs, formd_text,
+                                     lambda _: '').rstrip()
         yield formd_md
 
     def ref_md(self):
         """Generate referenced Markdown"""
         self._format()
+        if not self.data:
+            yield self.text
+            return
         ref_nums = iter([_[0].rstrip(" :") for _ in self.data])
-        formd_text = self.match_links.sub(lambda _: next(ref_nums), self.text)
-        formd_refs = self.match_refs.sub('', formd_text).strip()
+        formd_text = self._sub_unfenced(
+            self.match_links, self.text, lambda _: next(ref_nums))
+        formd_refs = self._sub_unfenced(self.match_refs, formd_text,
+                                       lambda _: '').rstrip()
         references = (i[1] for i in self.data)
         formd_md = '\n'.join((formd_refs,
                               '\n', '\n'.join(i for i in references)))
@@ -85,17 +156,13 @@ class ForMd:
 
     def flip(self):
         """Convert Markdown to the opposite style of the first text link"""
-        try:
-            first_match = re.search(self.match_links, self.text).group(0)
-            if first_match is None or first_match == []:
-                formd_md = self.text
-            elif '(' and ')' in first_match:
-                formd_md = self.ref_md()
-            else:
-                formd_md = self.inline_md()
-        except AttributeError:
-            formd_md = self.text
-        return formd_md
+        first_match = next(self._unfenced_matches(self.match_links, self.text),
+                           None)
+        if first_match is None:
+            return self.text
+        if ')' in first_match.group(0):
+            return self.ref_md()
+        return self.inline_md()
 
 
 def main():
