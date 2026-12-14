@@ -88,6 +88,13 @@ class ForMd:
                 continue
             label_end = end + 1
             cursor = label_end
+            if (text[start:label_end] in ('[ ]', '[x]', '[X]')
+                    and text[label_end:label_end + 1] in (' ', '\t')
+                    and re.fullmatch(r'[ \t]*(?:>[ \t]*)*'
+                                     r'(?:[-+*]|[0-9]+[.)])[ \t]+',
+                                     text[text.rfind('\n', 0, start) + 1:start])):
+                # Task markers belong to the list, not the following link.
+                continue
             if text[label_end:label_end + 1] == ':':
                 continue  # A definition is not a shortcut link.
             suffix = label_end

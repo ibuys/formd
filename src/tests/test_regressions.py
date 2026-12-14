@@ -64,6 +64,32 @@ class TestSupportedMarkdown(unittest.TestCase):
         self.assertIn("- [One][1]\n> [Two][2]", referenced)
         self.assertEqual(convert(referenced, "inline_md"), source)
 
+    def test_checklist_link_conversions(self):
+        url = "https://thetaragroup.atlassian.net/browse/ITSUPPORT-7586"
+        description = " Maintenance Checklist for November 1, 2026"
+        for prefix in ("- ", "* ", "+ ", "1. ", "2) ", "  - ", "> - "):
+            for marker in ("[ ]", "[x]", "[X]"):
+                with self.subTest(prefix=prefix, marker=marker):
+                    item = prefix + marker + " [ITSUPPORT-7586]"
+                    source = item + "(" + url + ")" + description
+                    referenced = item + "[1]" + description + "\n\n\n[1]: " + url
+                    self.assertEqual(convert(source, "ref_md"), referenced)
+                    self.assertEqual(convert(source, "flip"), referenced)
+                    self.assertEqual(convert(referenced, "inline_md"), source)
+                    self.assertEqual(convert(referenced, "flip"), source)
+
+    def test_checklist_named_collapsed_and_shortcut_links(self):
+        expected = "- [ ] [Site](https://example.com)"
+        for link in ("[Site][site]", "[Site][]", "[Site]"):
+            source = "- [ ] " + link + "\n\n[site]: https://example.com"
+            with self.subTest(link=link):
+                self.assertEqual(convert(source, "inline_md"), expected)
+
+    def test_spaced_reference_link_outside_checklist(self):
+        source = "See [x] [site].\n\n[site]: https://example.com"
+        self.assertEqual(convert(source, "inline_md"),
+                         "See [x](https://example.com).")
+
     def test_title_round_trip(self):
         source = '[Site](https://example.com "An informative title")'
         self.assertEqual(convert(convert(source, "ref_md"), "inline_md"), source)
